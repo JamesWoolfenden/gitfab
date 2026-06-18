@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -100,10 +101,10 @@ type Pipeline struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-func fetchPipelines(ctx context.Context, host, projectPath, token, branch string) ([]Pipeline, error) {
+func fetchPipelinesByRef(ctx context.Context, host, projectPath, token, ref string) ([]Pipeline, error) {
 	endpoint := fmt.Sprintf("/projects/%s/pipelines?per_page=20&order_by=id&sort=desc", url.PathEscape(projectPath))
-	if branch != "" {
-		endpoint += "&ref=" + url.QueryEscape(branch)
+	if ref != "" {
+		endpoint += "&ref=" + url.QueryEscape(ref)
 	}
 	resp, err := glGet(ctx, host, endpoint, token)
 	if err != nil {
@@ -114,6 +115,61 @@ func fetchPipelines(ctx context.Context, host, projectPath, token, branch string
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return nil, fmt.Errorf("decode pipelines: %w", err)
 	}
+	return out, nil
+}
+
+type glMR struct {
+	IID int64 `json:"iid"`
+}
+
+// mrRefsForBranch returns the detached-MR-pipeline refs
+// (refs/merge-requests/<iid>/head) for any open MR whose source_branch is
+// branch. GitLab files MR-event pipelines under that ref, not the branch ref,
+// so a plain ?ref=<branch> query misses them.
+func mrRefsForBranch(ctx context.Context, host, projectPath, token, branch string) []string {
+	endpoint := fmt.Sprintf("/projects/%s/merge_requests?state=opened&source_branch=%s",
+		url.PathEscape(projectPath), url.QueryEscape(branch))
+	resp, err := glGet(ctx, host, endpoint, token)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	var mrs []glMR
+	if json.NewDecoder(resp.Body).Decode(&mrs) != nil {
+		return nil
+	}
+	refs := make([]string, 0, len(mrs))
+	for _, m := range mrs {
+		refs = append(refs, fmt.Sprintf("refs/merge-requests/%d/head", m.IID))
+	}
+	return refs
+}
+
+func fetchPipelines(ctx context.Context, host, projectPath, token, branch string) ([]Pipeline, error) {
+	out, err := fetchPipelinesByRef(ctx, host, projectPath, token, branch)
+	if err != nil {
+		return nil, err
+	}
+	if branch == "" {
+		return out, nil
+	}
+	seen := make(map[int64]bool, len(out))
+	for _, p := range out {
+		seen[p.ID] = true
+	}
+	for _, ref := range mrRefsForBranch(ctx, host, projectPath, token, branch) {
+		extra, err := fetchPipelinesByRef(ctx, host, projectPath, token, ref)
+		if err != nil {
+			continue
+		}
+		for _, p := range extra {
+			if !seen[p.ID] {
+				out = append(out, p)
+				seen[p.ID] = true
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
 	return out, nil
 }
 
