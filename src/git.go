@@ -18,7 +18,9 @@ func FindGitRepository(startPath string) (string, error) {
 	// Walk up the directory tree looking for .git
 	for {
 		gitPath := filepath.Join(currentPath, ".git")
-		if info, err := os.Stat(gitPath); err == nil && info.IsDir() {
+		// .git is a directory in a normal clone, but a file ("gitdir: <path>")
+		// in a linked worktree or a submodule - accept either.
+		if _, err := os.Stat(gitPath); err == nil {
 			return currentPath, nil
 		}
 

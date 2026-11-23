@@ -2,6 +2,7 @@ package gitfab
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -56,6 +57,76 @@ func TestFindGitRepository(t *testing.T) {
 			t.Error("findGitRepository should return error for non-git directory")
 		}
 	})
+}
+
+// In a linked worktree or a submodule, .git is a file ("gitdir: <path>"), not a directory.
+func TestFindGitRepositoryGitFile(t *testing.T) {
+	tempDir := t.TempDir()
+
+	gitFile := filepath.Join(tempDir, ".git")
+	if err := os.WriteFile(gitFile, []byte("gitdir: /elsewhere/.git/worktrees/wt\n"), 0600); err != nil {
+		t.Fatalf("Failed to create .git file: %v", err)
+	}
+
+	subDir := filepath.Join(tempDir, "subdir", "nested")
+	if err := os.MkdirAll(subDir, 0755); err != nil {
+		t.Fatalf("Failed to create subdirectory: %v", err)
+	}
+
+	for _, start := range []string{tempDir, subDir} {
+		result, err := FindGitRepository(start)
+		if err != nil {
+			t.Errorf("FindGitRepository(%q) returned error: %v", start, err)
+		}
+		if result != tempDir {
+			t.Errorf("FindGitRepository(%q) = %q, want %q", start, result, tempDir)
+		}
+	}
+}
+
+// Against a real linked worktree created by the git CLI.
+func TestFindGitRepositoryWorktree(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+
+	root := t.TempDir()
+	main := filepath.Join(root, "main")
+	wt := filepath.Join(root, "wt")
+
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
+			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	if err := os.Mkdir(main, 0755); err != nil {
+		t.Fatal(err)
+	}
+	run(main, "init", "-q")
+	run(main, "commit", "-q", "--allow-empty", "-m", "init")
+	run(main, "worktree", "add", "-q", wt, "-b", "wt-branch")
+
+	// Resolve symlinks (macOS /var -> /private/var) so the comparison is stable.
+	want, err := filepath.EvalSymlinks(wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := FindGitRepository(wt)
+	if err != nil {
+		t.Fatalf("FindGitRepository(%q) returned error: %v", wt, err)
+	}
+	got, _ := filepath.EvalSymlinks(result)
+	if got != want {
+		t.Errorf("FindGitRepository(%q) = %q, want %q", wt, got, want)
+	}
 }
 
 func TestTranslateGit2Url(t *testing.T) {
