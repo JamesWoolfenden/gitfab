@@ -3,3 +3,5 @@ gitfab
 gitfab.exe
 *.orig
 dist/
+.reviews/
+.security-review/

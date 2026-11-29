@@ -171,9 +171,6 @@ gitfab -f --branch main --tail 200  # scope to a branch, more context
 - macOS
 - Linux
 - Windows
-- FreeBSD
-- OpenBSD
-- Solaris
 
 ## Development
 
