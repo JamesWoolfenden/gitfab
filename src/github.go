@@ -37,6 +37,16 @@ func ParseOwnerRepo(remoteURL string) (owner, repo string, err error) {
 	return parts[0], parts[1], nil
 }
 
+// httpTimeout bounds each API request (including reading the body) so a
+// stalled connection cannot hang -wait/-watch or a CI gate forever.
+const httpTimeout = 60 * time.Second
+
+// ghClient is the HTTP client for GitHub API calls.
+var ghClient = &http.Client{Timeout: httpTimeout}
+
+// ghAPIBase is the GitHub API root; a variable so tests can point it at httptest.
+var ghAPIBase = "https://api.github.com"
+
 func ghGet(ctx context.Context, endpoint, token string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -47,7 +57,7 @@ func ghGet(ctx context.Context, endpoint, token string) (*http.Response, error) 
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := ghClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +85,7 @@ type workflowRunsResponse struct {
 }
 
 func fetchWorkflowRuns(ctx context.Context, owner, repo, token, branch string) ([]WorkflowRun, error) {
-	endpoint := fmt.Sprintf("https://api.github.com/repos/%s/%s/actions/runs?per_page=20", url.PathEscape(owner), url.PathEscape(repo))
+	endpoint := fmt.Sprintf(ghAPIBase+"/repos/%s/%s/actions/runs?per_page=20", url.PathEscape(owner), url.PathEscape(repo))
 	if branch != "" {
 		endpoint += "&branch=" + url.QueryEscape(branch)
 	}
@@ -89,7 +99,7 @@ func fetchWorkflowRuns(ctx context.Context, owner, repo, token, branch string) (
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := ghClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -436,7 +446,7 @@ func printJobLogTail(ctx context.Context, out io.Writer, owner, repo, token stri
 		fmt.Fprintf(out, "  %s... (last %d lines)%s\n", colDim, tail, colReset)
 	}
 	for _, l := range lines {
-		fmt.Fprintf(out, "  %s\n", stripLogTimestamp(l))
+		fmt.Fprintf(out, "  %s\n", sanitizeLog(stripLogTimestamp(l)))
 	}
 	return nil
 }
@@ -448,4 +458,18 @@ func stripLogTimestamp(l string) string {
 		}
 	}
 	return l
+}
+
+// sanitizeLog removes control characters (including ESC) from CI log lines so
+// untrusted job output cannot inject terminal escape sequences. Tabs are kept.
+func sanitizeLog(l string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '	' {
+			return r
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
+			return -1
+		}
+		return r
+	}, l)
 }

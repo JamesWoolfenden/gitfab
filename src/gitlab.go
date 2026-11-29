@@ -3,6 +3,7 @@ package gitfab
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,6 +31,40 @@ func ParseGitLabProject(remoteURL string) (host, projectPath string, err error) 
 	return u.Host, path, nil
 }
 
+// trustedGitLabHost reports whether the GitLab token may be sent to host.
+// The host comes from the repo's own git remote, so it is untrusted: only
+// gitlab.com, code.pan.run and hosts listed in GITFAB_GITLAB_HOSTS
+// (comma-separated) receive credentials.
+func trustedGitLabHost(host string) bool {
+	h := strings.ToLower(host)
+	if u, err := url.Parse("https://" + host); err == nil {
+		h = strings.ToLower(u.Hostname())
+	}
+	if h == "gitlab.com" || h == "code.pan.run" {
+		return true
+	}
+	for _, t := range strings.Split(os.Getenv("GITFAB_GITLAB_HOSTS"), ",") {
+		if t = strings.ToLower(strings.TrimSpace(t)); t != "" && (t == h || t == strings.ToLower(host)) {
+			return true
+		}
+	}
+	return false
+}
+
+// glClient drops the token if a redirect leaves the original host.
+var glClient = &http.Client{
+	Timeout: httpTimeout,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if req.URL.Host != via[0].URL.Host {
+			req.Header.Del("PRIVATE-TOKEN")
+		}
+		return nil
+	},
+}
+
 func glGet(ctx context.Context, host, endpoint, token string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/api/v4"+endpoint, nil)
 	if err != nil {
@@ -37,9 +72,13 @@ func glGet(ctx context.Context, host, endpoint, token string) (*http.Response, e
 	}
 	req.Header.Set("User-Agent", "gitfab")
 	if token != "" {
-		req.Header.Set("PRIVATE-TOKEN", token)
+		if trustedGitLabHost(host) {
+			req.Header.Set("PRIVATE-TOKEN", token)
+		} else {
+			fmt.Fprintf(os.Stderr, "gitfab: not sending GITLAB_TOKEN to untrusted host %q (add it to GITFAB_GITLAB_HOSTS to allow)\n", host)
+		}
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := glClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +418,7 @@ func printGLJobTrace(ctx context.Context, out io.Writer, host, projectPath, toke
 		fmt.Fprintf(out, "  %s... (last %d lines)%s\n", colDim, tail, colReset)
 	}
 	for _, l := range lines {
-		fmt.Fprintf(out, "  %s\n", l)
+		fmt.Fprintf(out, "  %s\n", sanitizeLog(l))
 	}
 	return nil
 }
