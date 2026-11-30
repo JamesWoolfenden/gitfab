@@ -149,7 +149,7 @@ gitfab --wait --branch "$(git rev-parse --abbrev-ref HEAD)"
 echo "exit=$?"   # 0 all passed, 1 a run failed, 2 nothing was watched
 ```
 
-`--wait` polls until every run that was active during the wait has completed, prints a final table (or JSON with `--json`), and exits 1 if any of them failed, timed out, or was cancelled. A run created after `--wait` started is judged even if it finishes between polls; runs that had already finished before it started are ignored. If no run appears within the grace window (about 30 seconds) it prints a notice to stderr and exits 2, so a CI gate cannot pass without a pipeline having run; pass `--allow-empty` to exit 0 in that case instead. Exit codes: 0 all watched runs passed, 1 a watched run failed, 2 nothing was watched. Handy in shell scripts or as a background task in your editor/agent.
+`--wait` polls until every run that was active during the wait has completed, prints a final table (or JSON with `--json`), and exits 1 if any of them failed, timed out, or was cancelled. Transient API errors (network errors, HTTP 5xx or 429) are retried up to 3 times in a row before it gives up with exit 1. A run created after `--wait` started is judged even if it finishes between polls; runs that had already finished before it started are ignored. If no run appears within the grace window (about 30 seconds) it prints a notice to stderr and exits 2, so a CI gate cannot pass without a pipeline having run; pass `--allow-empty` to exit 0 in that case instead. Exit codes: 0 all watched runs passed, 1 a watched run failed, 2 nothing was watched. Handy in shell scripts or as a background task in your editor/agent.
 
 **Explain a failure:**
 

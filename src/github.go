@@ -65,10 +65,59 @@ func ghGet(ctx context.Context, endpoint, token string) (*http.Response, error) 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		resp.Body.Close()
-		return nil, fmt.Errorf("github api %s %s: %s", endpoint, resp.Status, strings.TrimSpace(string(body)))
+		return nil, &httpStatusError{StatusCode: resp.StatusCode, msg: fmt.Sprintf("github api %s %s: %s", endpoint, resp.Status, strings.TrimSpace(string(body)))}
 	}
 	return resp, nil
 }
+
+// httpStatusError is a non-2xx API response. Its message is the plain text of
+// the failure; StatusCode lets the wait/watch loops tell transient from permanent.
+type httpStatusError struct {
+	StatusCode int
+	msg        string
+}
+
+func (e *httpStatusError) Error() string { return e.msg }
+
+// maxTransientFailures is how many consecutive transient fetch errors the
+// wait/watch loops tolerate before giving up with the last error.
+const maxTransientFailures = 3
+
+// isTransient reports whether a fetch error is worth retrying: a network or
+// timeout error, HTTP 5xx, or HTTP 429. Permanent errors (400/401/403/404,
+// bad JSON, a cancelled context) are not.
+func isTransient(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var se *httpStatusError
+	if errors.As(err, &se) {
+		return se.StatusCode >= 500 || se.StatusCode == http.StatusTooManyRequests
+	}
+	var ue *url.Error
+	return errors.As(err, &ue)
+}
+
+// transientRetry counts consecutive transient fetch errors for one loop.
+type transientRetry struct{ fails int }
+
+// retry reports whether the loop should try again after err on its next tick,
+// printing one line to stderr when it does. It is false for a permanent error
+// or once maxTransientFailures consecutive transient errors have occurred.
+func (t *transientRetry) retry(err error) bool {
+	if !isTransient(err) {
+		return false
+	}
+	t.fails++
+	if t.fails >= maxTransientFailures {
+		return false
+	}
+	fmt.Fprintf(stderr, "gitfab: transient error (attempt %d/%d): %v; retrying\n", t.fails+1, maxTransientFailures, err)
+	return true
+}
+
+// ok records a successful fetch, resetting the consecutive-failure count.
+func (t *transientRetry) ok() { t.fails = 0 }
 
 type WorkflowRun struct {
 	ID         int64     `json:"id"`
@@ -108,7 +157,7 @@ func fetchWorkflowRuns(ctx context.Context, owner, repo, token, branch string) (
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("github api %s: %s", resp.Status, strings.TrimSpace(string(body)))
+		return nil, &httpStatusError{StatusCode: resp.StatusCode, msg: fmt.Sprintf("github api %s: %s", resp.Status, strings.TrimSpace(string(body)))}
 	}
 
 	var out workflowRunsResponse
@@ -150,6 +199,7 @@ func WaitRuns(out io.Writer, owner, repo, token, branch string, interval time.Du
 	start := time.Now()
 	idle := 0
 	var runs []WorkflowRun
+	var retry transientRetry
 
 	for {
 		runs, err = fetchWorkflowRuns(ctx, owner, repo, token, branch)
@@ -157,8 +207,17 @@ func WaitRuns(out io.Writer, owner, repo, token, branch string, interval time.Du
 			if ctx.Err() != nil {
 				return false, nil
 			}
-			return false, err
+			if !retry.retry(err) {
+				return false, err
+			}
+			select {
+			case <-ctx.Done():
+				return false, nil
+			case <-ticker.C:
+			}
+			continue
 		}
+		retry.ok()
 
 		active := 0
 		for _, r := range runs {
@@ -306,6 +365,7 @@ func WatchRuns(out io.Writer, owner, repo, token, branch string, interval time.D
 	const grace = 10 * time.Second
 	graceUntil := time.Now().Add(grace)
 	seenActive := false
+	var retry transientRetry
 
 	for {
 		runs, err := fetchWorkflowRuns(ctx, owner, repo, token, branch)
@@ -314,8 +374,18 @@ func WatchRuns(out io.Writer, owner, repo, token, branch string, interval time.D
 				fmt.Fprintln(out)
 				return nil
 			}
-			return err
+			if !retry.retry(err) {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				fmt.Fprintln(out)
+				return nil
+			case <-ticker.C:
+			}
+			continue
 		}
+		retry.ok()
 		renderRuns(out, owner, repo, token, runs)
 
 		active := 0

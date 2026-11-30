@@ -85,7 +85,7 @@ func glGet(ctx context.Context, host, endpoint, token string) (*http.Response, e
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		resp.Body.Close()
-		return nil, fmt.Errorf("gitlab api %s %s: %s", endpoint, resp.Status, strings.TrimSpace(string(body)))
+		return nil, &httpStatusError{StatusCode: resp.StatusCode, msg: fmt.Sprintf("gitlab api %s %s: %s", endpoint, resp.Status, strings.TrimSpace(string(body)))}
 	}
 	return resp, nil
 }
@@ -195,6 +195,7 @@ func WaitPipelines(out io.Writer, host, projectPath, token, branch string, inter
 	start := time.Now()
 	idle := 0
 	var pipes []Pipeline
+	var retry transientRetry
 
 	for {
 		pipes, err = fetchPipelines(ctx, host, projectPath, token, branch)
@@ -202,8 +203,17 @@ func WaitPipelines(out io.Writer, host, projectPath, token, branch string, inter
 			if ctx.Err() != nil {
 				return false, nil
 			}
-			return false, err
+			if !retry.retry(err) {
+				return false, err
+			}
+			select {
+			case <-ctx.Done():
+				return false, nil
+			case <-ticker.C:
+			}
+			continue
 		}
+		retry.ok()
 
 		active := 0
 		for _, p := range pipes {
@@ -270,6 +280,7 @@ func WatchPipelines(out io.Writer, host, projectPath, token, branch string, inte
 	const grace = 10 * time.Second
 	graceUntil := time.Now().Add(grace)
 	seenActive := false
+	var retry transientRetry
 
 	for {
 		pipes, err := fetchPipelines(ctx, host, projectPath, token, branch)
@@ -278,8 +289,18 @@ func WatchPipelines(out io.Writer, host, projectPath, token, branch string, inte
 				fmt.Fprintln(out)
 				return nil
 			}
-			return err
+			if !retry.retry(err) {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				fmt.Fprintln(out)
+				return nil
+			case <-ticker.C:
+			}
+			continue
 		}
+		retry.ok()
 		renderPipelines(out, host, projectPath, token, pipes)
 
 		active := 0

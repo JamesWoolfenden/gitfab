@@ -402,28 +402,24 @@ func TestWaitPipelinesPipelineAppearsWithinGrace(t *testing.T) {
 	}
 }
 
-// KNOWN-DEFECT (fetch error): a single failed fetch mid-wait aborts the whole
-// wait, even though the watched pipeline may well still be running or have
-// passed. The error is returned with allPassed=false and nothing is printed.
-// A retry/tolerance fix is expected to change these assertions.
-func TestWaitPipelinesFetchErrorMidWaitAborts_KnownDefect(t *testing.T) {
+// A single failed fetch mid-wait is transient (500) and is retried on the next
+// tick; the wait then completes normally. The retry notice goes to stderr only.
+func TestWaitPipelinesFetchErrorMidWaitRecovers(t *testing.T) {
 	host, calls := seqServer(t, []Pipeline{{ID: 3, Status: "running"}}, nil, []Pipeline{{ID: 3, Status: "success"}})
-	var out bytes.Buffer
+	var out, errOut bytes.Buffer
+	defer swapStderr(&errOut)()
 	ok, err := WaitPipelines(&out, host, "g/p", "", "", tick, false, false)
-	if err == nil { // KNOWN-DEFECT: flip if transient errors become tolerated
-		t.Fatal("current behaviour: first fetch error aborts with an error")
+	if err != nil || !ok {
+		t.Fatalf("ok=%v err=%v, want recovery after one 500", ok, err)
 	}
-	if ok {
-		t.Error("allPassed should be false on abort")
+	if got := atomic.LoadInt32(calls); got != 3 {
+		t.Errorf("fetches = %d, want 3", got)
 	}
-	if !strings.Contains(err.Error(), "500") {
-		t.Errorf("err = %v", err)
+	if !strings.Contains(errOut.String(), "transient error (attempt 2/3)") {
+		t.Errorf("stderr = %q", errOut.String())
 	}
-	if got := atomic.LoadInt32(calls); got != 2 {
-		t.Errorf("fetches = %d, want 2 (no retry after the error)", got)
-	}
-	if out.Len() != 0 {
-		t.Errorf("nothing should be written on abort, got %q", out.String())
+	if strings.Contains(out.String(), "transient") || !strings.Contains(out.String(), "all 1 watched pipeline(s) passed") {
+		t.Errorf("out:\n%s", out.String())
 	}
 }
 
