@@ -28,7 +28,8 @@ func main() {
 		once          = flag.Bool("once", false, "Print CI build status once as a plain table and exit (GitHub/GitLab)")
 		once1         = flag.Bool("1", false, "Shorthand for -once")
 		asJSON        = flag.Bool("json", false, "Print CI build status as JSON instead of a table (with -once or -wait)")
-		wait          = flag.Bool("wait", false, "Block until active CI runs finish, print result, exit non-zero on failure (GitHub/GitLab)")
+		wait          = flag.Bool("wait", false, "Block until active CI runs finish, print result; exit 0 if all passed, 1 if a run failed, 2 if no run was watched (GitHub/GitLab)")
+		allowEmpty    = flag.Bool("allow-empty", false, "With -wait, exit 0 instead of 2 when no run appeared within the grace window (notice still printed to stderr)")
 		fail          = flag.Bool("fail", false, "Show the log tail of the most recent failed CI run (GitHub/GitLab)")
 		failF         = flag.Bool("f", false, "Shorthand for -fail")
 		failTail      = flag.Int("tail", 60, "Number of log lines to show per failed job with -fail")
@@ -101,12 +102,13 @@ func main() {
 					log.Fatalf("fail report failed: %v", err)
 				}
 			case *wait:
-				ok, err := gitfab.WaitRuns(os.Stdout, owner, repoName, token, *branch, 5*time.Second, *asJSON)
+				ok, err := gitfab.WaitRuns(os.Stdout, owner, repoName, token, *branch, 5*time.Second, *asJSON, *allowEmpty)
+				code, err := gitfab.WaitExitCode(ok, err)
 				if err != nil {
 					log.Fatalf("wait failed: %v", err)
 				}
-				if !ok {
-					os.Exit(1)
+				if code != gitfab.ExitOK {
+					os.Exit(code)
 				}
 			case *once || *once1 || *asJSON:
 				if err := gitfab.ListRuns(os.Stdout, owner, repoName, token, *branch, *asJSON); err != nil {
@@ -130,12 +132,13 @@ func main() {
 					log.Fatalf("fail report failed: %v", err)
 				}
 			case *wait:
-				ok, err := gitfab.WaitPipelines(os.Stdout, host, projectPath, token, *branch, 5*time.Second, *asJSON)
+				ok, err := gitfab.WaitPipelines(os.Stdout, host, projectPath, token, *branch, 5*time.Second, *asJSON, *allowEmpty)
+				code, err := gitfab.WaitExitCode(ok, err)
 				if err != nil {
 					log.Fatalf("wait failed: %v", err)
 				}
-				if !ok {
-					os.Exit(1)
+				if code != gitfab.ExitOK {
+					os.Exit(code)
 				}
 			case *once || *once1 || *asJSON:
 				if err := gitfab.ListPipelines(os.Stdout, host, projectPath, token, *branch, *asJSON); err != nil {

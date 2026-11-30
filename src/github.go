@@ -3,6 +3,7 @@ package gitfab
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -133,8 +134,11 @@ func ListRuns(out io.Writer, owner, repo, token, branch string, asJSON bool) err
 
 // WaitRuns polls until all runs that were active during the wait have
 // completed, prints a final summary, and reports whether they all passed.
-// If no active run appears within a short grace window it exits early.
-func WaitRuns(out io.Writer, owner, repo, token, branch string, interval time.Duration, asJSON bool) (allPassed bool, err error) {
+// A run created after the wait started is judged even if it is first seen
+// already completed; runs that finished before the wait started are ignored.
+// If no run is watched within a short grace window it returns
+// ErrNothingWatched (or success when allowEmpty is set).
+func WaitRuns(out io.Writer, owner, repo, token, branch string, interval time.Duration, asJSON, allowEmpty bool) (allPassed bool, err error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
@@ -143,6 +147,7 @@ func WaitRuns(out io.Writer, owner, repo, token, branch string, interval time.Du
 
 	const graceTicks = 6
 	watched := map[int64]bool{}
+	start := time.Now()
 	idle := 0
 	var runs []WorkflowRun
 
@@ -160,6 +165,10 @@ func WaitRuns(out io.Writer, owner, repo, token, branch string, interval time.Du
 			if isActive(r.Status) {
 				active++
 				watched[r.ID] = true
+			} else if createdSince(r.CreatedAt, start) {
+				// Created after the wait began but first seen already
+				// finished: it started and ended between polls. Judge it.
+				watched[r.ID] = true
 			}
 		}
 
@@ -170,7 +179,10 @@ func WaitRuns(out io.Writer, owner, repo, token, branch string, interval time.Du
 			idle++
 			if idle >= graceTicks {
 				fmt.Fprintln(out, "no active runs appeared")
-				return true, writeRuns(out, runs, asJSON)
+				if err := writeRuns(out, runs, asJSON); err != nil {
+					return false, err
+				}
+				return nothingWatched("runs", allowEmpty)
 			}
 		}
 
@@ -200,6 +212,52 @@ func WaitRuns(out io.Writer, owner, repo, token, branch string, interval time.Du
 	}
 	fmt.Fprintf(out, "\nall %d watched run(s) passed\n", len(watched))
 	return true, nil
+}
+
+// ErrNothingWatched is returned by WaitRuns/WaitPipelines when no run or
+// pipeline was watched or judged within the grace window.
+var ErrNothingWatched = errors.New("no CI runs were watched")
+
+// Exit codes for -wait.
+const (
+	ExitOK             = 0 // every watched run passed
+	ExitFailed         = 1 // a watched run failed (or the wait itself errored)
+	ExitNothingWatched = 2 // nothing appeared within the grace window
+)
+
+// stderr receives the nothing-watched notice; a variable so tests can capture it.
+var stderr io.Writer = os.Stderr
+
+// nothingWatched reports the empty outcome: ErrNothingWatched (exit 2), or
+// success when allowEmpty is set. The notice is always printed to stderr.
+func nothingWatched(kind string, allowEmpty bool) (bool, error) {
+	if allowEmpty {
+		fmt.Fprintf(stderr, "gitfab: no CI %s were watched; exiting 0 because -allow-empty is set\n", kind)
+		return true, nil
+	}
+	fmt.Fprintf(stderr, "gitfab: no CI %s were watched within the grace window; exiting 2 (use -allow-empty to treat this as success)\n", kind)
+	return false, ErrNothingWatched
+}
+
+// WaitExitCode maps a WaitRuns/WaitPipelines result to a process exit code.
+// A non-nil returned error is a genuine failure the caller should report.
+func WaitExitCode(allPassed bool, err error) (int, error) {
+	switch {
+	case errors.Is(err, ErrNothingWatched):
+		return ExitNothingWatched, nil
+	case err != nil:
+		return ExitFailed, err
+	case !allPassed:
+		return ExitFailed, nil
+	}
+	return ExitOK, nil
+}
+
+// createdSince reports whether a run was created at or after the wait started
+// (to the second, as the APIs timestamp), so a run that began and finished
+// between polls is still judged while earlier history is ignored.
+func createdSince(created, start time.Time) bool {
+	return !created.Before(start.Truncate(time.Second))
 }
 
 func writeRuns(out io.Writer, runs []WorkflowRun, asJSON bool) error {

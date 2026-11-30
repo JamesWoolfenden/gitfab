@@ -56,7 +56,8 @@ gitfab [flags]
 - `--target` or `-t` - Open pipeline/actions page (auto-detects based on platform)
 - `--watch` or `-w` - Watch running CI builds in the console (GitHub only)
 - `--once` or `-1` - Print CI build status once as a plain table and exit (GitHub only)
-- `--wait` - Block until active CI runs finish, print result, exit non‑zero on failure (GitHub only)
+- `--wait` - Block until active CI runs finish, print result; exit 0 if all passed, 1 if a run failed, 2 if no run was watched (GitHub only)
+- `--allow-empty` - With `--wait`, exit 0 instead of 2 when no run appeared within the grace window (a notice is still printed to stderr)
 - `--json` - Emit CI build status as JSON instead of a table (with `--once` or `--wait`)
 - `--fail` or `-f` - Show the failing job, step and log tail of the most recent failed run (GitHub only)
 - `--tail <n>` - Number of log lines to show per failed job with `--fail` (default 60)
@@ -145,10 +146,10 @@ gitfab --json | jq '.[0]'     # machine‑readable
 ```bash
 git push
 gitfab --wait --branch "$(git rev-parse --abbrev-ref HEAD)"
-echo "exit=$?"   # 0 if all watched runs passed, 1 otherwise
+echo "exit=$?"   # 0 all passed, 1 a run failed, 2 nothing was watched
 ```
 
-`--wait` polls until every run that was active during the wait has completed, prints a final table (or JSON with `--json`), and exits non‑zero if any of them failed, timed out, or was cancelled. Handy in shell scripts or as a background task in your editor/agent.
+`--wait` polls until every run that was active during the wait has completed, prints a final table (or JSON with `--json`), and exits 1 if any of them failed, timed out, or was cancelled. A run created after `--wait` started is judged even if it finishes between polls; runs that had already finished before it started are ignored. If no run appears within the grace window (about 30 seconds) it prints a notice to stderr and exits 2, so a CI gate cannot pass without a pipeline having run; pass `--allow-empty` to exit 0 in that case instead. Exit codes: 0 all watched runs passed, 1 a watched run failed, 2 nothing was watched. Handy in shell scripts or as a background task in your editor/agent.
 
 **Explain a failure:**
 

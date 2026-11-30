@@ -179,7 +179,11 @@ func ListPipelines(out io.Writer, host, projectPath, token, branch string, asJSO
 
 // WaitPipelines polls until all pipelines that were active during the wait
 // have completed, prints a final summary, and reports whether they all passed.
-func WaitPipelines(out io.Writer, host, projectPath, token, branch string, interval time.Duration, asJSON bool) (allPassed bool, err error) {
+// A pipeline created after the wait started is judged even if it is first seen
+// already completed; pipelines that finished before the wait started are
+// ignored. If none is watched within the grace window it returns
+// ErrNothingWatched (or success when allowEmpty is set).
+func WaitPipelines(out io.Writer, host, projectPath, token, branch string, interval time.Duration, asJSON, allowEmpty bool) (allPassed bool, err error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
@@ -188,6 +192,7 @@ func WaitPipelines(out io.Writer, host, projectPath, token, branch string, inter
 
 	const graceTicks = 6
 	watched := map[int64]bool{}
+	start := time.Now()
 	idle := 0
 	var pipes []Pipeline
 
@@ -205,6 +210,10 @@ func WaitPipelines(out io.Writer, host, projectPath, token, branch string, inter
 			if glIsActive(p.Status) {
 				active++
 				watched[p.ID] = true
+			} else if createdSince(p.CreatedAt, start) {
+				// Created after the wait began but first seen already
+				// finished: it started and ended between polls. Judge it.
+				watched[p.ID] = true
 			}
 		}
 
@@ -215,7 +224,10 @@ func WaitPipelines(out io.Writer, host, projectPath, token, branch string, inter
 			idle++
 			if idle >= graceTicks {
 				fmt.Fprintln(out, "no active pipelines appeared")
-				return true, writePipelines(out, pipes, asJSON)
+				if err := writePipelines(out, pipes, asJSON); err != nil {
+					return false, err
+				}
+				return nothingWatched("pipelines", allowEmpty)
 			}
 		}
 
