@@ -58,7 +58,7 @@ gitfab [flags]
 - `--once` or `-1` - Print CI build status once as a plain table and exit (GitHub only)
 - `--wait` - Block until active CI runs finish, print result; exit 0 if all passed, 1 if a run failed, 2 if no run was watched (GitHub only)
 - `--allow-empty` - With `--wait`, exit 0 instead of 2 when no run appeared within the grace window (a notice is still printed to stderr)
-- `--json` - Emit CI build status as JSON instead of a table (with `--once` or `--wait`)
+- `--json` - Emit CI build status as JSON instead of a table (with `--once` or `--wait`); with `--wait` the summary lines go to stderr so stdout stays valid JSON
 - `--fail` or `-f` - Show the failing job, step and log tail of the most recent failed run (GitHub only)
 - `--tail <n>` - Number of log lines to show per failed job with `--fail` (default 60)
 - `--branch <name>` - Filter `--watch`/`--once`/`--wait`/`--fail` to runs on a single branch

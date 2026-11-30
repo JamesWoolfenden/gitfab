@@ -436,44 +436,65 @@ func TestWaitPipelinesFirstFetchError(t *testing.T) {
 	}
 }
 
-// KNOWN-DEFECT (JSON mode): in -json mode the pass/fail summary line is
-// printed after the JSON document on the same stream, so the output is not a
-// single valid JSON value. Likewise the idle message precedes the JSON.
-func TestWaitPipelinesJSONOutputHasTrailingText_KnownDefect(t *testing.T) {
+// With -json, the pass/fail summary goes to stderr so stdout is exactly one
+// JSON document.
+func TestWaitPipelinesJSONOutputIsValidJSON(t *testing.T) {
 	host, _ := seqServer(t, []Pipeline{{ID: 2, Status: "running"}}, []Pipeline{{ID: 2, Status: "success", Ref: "main"}})
-	var out bytes.Buffer
+	var out, errOut bytes.Buffer
+	defer swapStderr(&errOut)()
 	ok, err := WaitPipelines(&out, host, "g/p", "", "", tick, true, false)
 	if err != nil || !ok {
 		t.Fatalf("ok=%v err=%v", ok, err)
 	}
-	dec := json.NewDecoder(bytes.NewReader(out.Bytes()))
 	var pipes []Pipeline
-	if err := dec.Decode(&pipes); err != nil {
-		t.Fatalf("leading JSON document should decode: %v\n%s", err, out.String())
+	if err := json.Unmarshal(out.Bytes(), &pipes); err != nil {
+		t.Fatalf("stdout must be a single JSON document: %v\n%s", err, out.String())
 	}
 	if len(pipes) != 1 || pipes[0].ID != 2 {
 		t.Errorf("pipes = %+v", pipes)
 	}
-	if json.Valid(out.Bytes()) { // KNOWN-DEFECT: flip when summary moves off stdout JSON
-		t.Error("current behaviour: whole output is NOT valid JSON (summary text trails it)")
-	}
-	if !strings.Contains(out.String(), "all 1 watched pipeline(s) passed") {
-		t.Errorf("out:\n%s", out.String())
+	if !strings.Contains(errOut.String(), "all 1 watched pipeline(s) passed") {
+		t.Errorf("summary missing from stderr: %q", errOut.String())
 	}
 }
 
-func TestWaitPipelinesJSONIdleGraceOutputHasLeadingText_KnownDefect(t *testing.T) {
-	host, _ := seqServer(t, []Pipeline{{ID: 1, Status: "success"}})
-	var out bytes.Buffer
-	ok, err := WaitPipelines(&out, host, "g/p", "", "", tick, true, true)
-	if err != nil || !ok {
+func TestWaitPipelinesJSONFailedSummaryOnStderr(t *testing.T) {
+	host, _ := seqServer(t, []Pipeline{{ID: 2, Status: "running"}}, []Pipeline{{ID: 2, Status: "failed"}})
+	var out, errOut bytes.Buffer
+	defer swapStderr(&errOut)()
+	ok, err := WaitPipelines(&out, host, "g/p", "", "", tick, true, false)
+	if err != nil || ok {
 		t.Fatalf("ok=%v err=%v", ok, err)
 	}
-	if !strings.HasPrefix(out.String(), "no active pipelines appeared\n") {
-		t.Errorf("out:\n%s", out.String())
+	var pipes []Pipeline
+	if err := json.Unmarshal(out.Bytes(), &pipes); err != nil {
+		t.Fatalf("stdout must be a single JSON document: %v\n%s", err, out.String())
 	}
-	if json.Valid(out.Bytes()) {
-		t.Error("current behaviour: idle message makes the output invalid JSON")
+	if !strings.Contains(errOut.String(), "1 watched pipeline(s) failed") {
+		t.Errorf("summary missing from stderr: %q", errOut.String())
+	}
+}
+
+func TestWaitPipelinesJSONIdleGraceOutputIsValidJSON(t *testing.T) {
+	for _, allowEmpty := range []bool{true, false} {
+		host, _ := seqServer(t, []Pipeline{{ID: 1, Status: "success"}})
+		var out, errOut bytes.Buffer
+		restore := swapStderr(&errOut)
+		ok, err := WaitPipelines(&out, host, "g/p", "", "", tick, true, allowEmpty)
+		restore()
+		if allowEmpty && (err != nil || !ok) {
+			t.Fatalf("allowEmpty: ok=%v err=%v", ok, err)
+		}
+		if !allowEmpty && !errors.Is(err, ErrNothingWatched) {
+			t.Fatalf("ok=%v err=%v, want ErrNothingWatched", ok, err)
+		}
+		var pipes []Pipeline
+		if err := json.Unmarshal(out.Bytes(), &pipes); err != nil {
+			t.Fatalf("allowEmpty=%v: stdout must be a single JSON document: %v\n%s", allowEmpty, err, out.String())
+		}
+		if !strings.Contains(errOut.String(), "no active pipelines appeared") {
+			t.Errorf("idle message missing from stderr: %q", errOut.String())
+		}
 	}
 }
 

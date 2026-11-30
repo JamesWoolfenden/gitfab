@@ -178,7 +178,7 @@ func WaitRuns(out io.Writer, owner, repo, token, branch string, interval time.Du
 			}
 			idle++
 			if idle >= graceTicks {
-				fmt.Fprintln(out, "no active runs appeared")
+				fmt.Fprintln(summaryWriter(out, asJSON), "no active runs appeared")
 				if err := writeRuns(out, runs, asJSON); err != nil {
 					return false, err
 				}
@@ -207,10 +207,10 @@ func WaitRuns(out io.Writer, owner, repo, token, branch string, interval time.Du
 		return failed == 0, err
 	}
 	if failed > 0 {
-		fmt.Fprintf(out, "\n%d watched run(s) failed\n", failed)
+		fmt.Fprintf(summaryWriter(out, asJSON), "\n%d watched run(s) failed\n", failed)
 		return false, nil
 	}
-	fmt.Fprintf(out, "\nall %d watched run(s) passed\n", len(watched))
+	fmt.Fprintf(summaryWriter(out, asJSON), "\nall %d watched run(s) passed\n", len(watched))
 	return true, nil
 }
 
@@ -227,6 +227,15 @@ const (
 
 // stderr receives the nothing-watched notice; a variable so tests can capture it.
 var stderr io.Writer = os.Stderr
+
+// summaryWriter returns where the human -wait summary lines go: out normally,
+// stderr with asJSON so that out carries exactly one JSON document.
+func summaryWriter(out io.Writer, asJSON bool) io.Writer {
+	if asJSON {
+		return stderr
+	}
+	return out
+}
 
 // nothingWatched reports the empty outcome: ErrNothingWatched (exit 2), or
 // success when allowEmpty is set. The notice is always printed to stderr.

@@ -2,6 +2,7 @@ package gitfab
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -147,5 +148,42 @@ func TestWaitExitCode(t *testing.T) {
 		if code != c.code || (err != nil) != c.wantErr {
 			t.Errorf("%s: got (%d, %v), want (%d, err=%v)", c.name, code, err, c.code, c.wantErr)
 		}
+	}
+}
+
+// With -json, stdout must be exactly one JSON document in every outcome; the
+// human summary lines go to stderr.
+func TestWaitRunsJSONOutputIsValidJSON(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name       string
+		resps      [][]WorkflowRun
+		allowEmpty bool
+		wantOK     bool
+		wantErr    error
+		wantStderr string
+	}{
+		{"passed", [][]WorkflowRun{{{ID: 5, Status: "in_progress", CreatedAt: now}}, {{ID: 5, Status: "completed", Conclusion: "success", CreatedAt: now}}}, false, true, nil, "all 1 watched run(s) passed"},
+		{"failed", [][]WorkflowRun{{{ID: 5, Status: "in_progress", CreatedAt: now}}, {{ID: 5, Status: "completed", Conclusion: "failure", CreatedAt: now}}}, false, false, nil, "1 watched run(s) failed"},
+		{"nothing watched", [][]WorkflowRun{{{ID: 1, Status: "completed", Conclusion: "success", CreatedAt: now.Add(-time.Hour)}}}, false, false, ErrNothingWatched, "no active runs appeared"},
+		{"nothing watched allow-empty", [][]WorkflowRun{{{ID: 1, Status: "completed", Conclusion: "success", CreatedAt: now.Add(-time.Hour)}}}, true, true, nil, "no active runs appeared"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ghSeqServer(t, c.resps...)
+			var out, errOut bytes.Buffer
+			defer swapStderr(&errOut)()
+			ok, err := WaitRuns(&out, "o", "r", "", "", tick, true, c.allowEmpty)
+			if ok != c.wantOK || !errors.Is(err, c.wantErr) {
+				t.Fatalf("ok=%v err=%v, want %v %v", ok, err, c.wantOK, c.wantErr)
+			}
+			var runs []WorkflowRun
+			if err := json.Unmarshal(out.Bytes(), &runs); err != nil {
+				t.Fatalf("stdout must be a single JSON document: %v\n%s", err, out.String())
+			}
+			if !strings.Contains(errOut.String(), c.wantStderr) {
+				t.Errorf("stderr missing %q: %q", c.wantStderr, errOut.String())
+			}
+		})
 	}
 }

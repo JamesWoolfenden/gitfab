@@ -223,7 +223,7 @@ func WaitPipelines(out io.Writer, host, projectPath, token, branch string, inter
 			}
 			idle++
 			if idle >= graceTicks {
-				fmt.Fprintln(out, "no active pipelines appeared")
+				fmt.Fprintln(summaryWriter(out, asJSON), "no active pipelines appeared")
 				if err := writePipelines(out, pipes, asJSON); err != nil {
 					return false, err
 				}
@@ -251,10 +251,10 @@ func WaitPipelines(out io.Writer, host, projectPath, token, branch string, inter
 		return failed == 0, err
 	}
 	if failed > 0 {
-		fmt.Fprintf(out, "\n%d watched pipeline(s) failed\n", failed)
+		fmt.Fprintf(summaryWriter(out, asJSON), "\n%d watched pipeline(s) failed\n", failed)
 		return false, nil
 	}
-	fmt.Fprintf(out, "\nall %d watched pipeline(s) passed\n", len(watched))
+	fmt.Fprintf(summaryWriter(out, asJSON), "\nall %d watched pipeline(s) passed\n", len(watched))
 	return true, nil
 }
 
