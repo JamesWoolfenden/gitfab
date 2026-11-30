@@ -2,10 +2,13 @@ package gitfab
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -84,8 +87,10 @@ func (e *httpStatusError) Error() string { return e.msg }
 const maxTransientFailures = 3
 
 // isTransient reports whether a fetch error is worth retrying: a network or
-// timeout error, HTTP 5xx, or HTTP 429. Permanent errors (400/401/403/404,
-// bad JSON, a cancelled context) are not.
+// timeout error (including one while reading the body: truncated, empty or
+// stalled), HTTP 5xx, or HTTP 429. Permanent errors (400/401/403/404, bad JSON,
+// a cancelled context, an unknown host, a bad certificate, an unsupported URL
+// scheme) are not.
 func isTransient(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return false
@@ -94,8 +99,26 @@ func isTransient(err error) bool {
 	if errors.As(err, &se) {
 		return se.StatusCode >= 500 || se.StatusCode == http.StatusTooManyRequests
 	}
-	var ue *url.Error
-	return errors.As(err, &ue)
+	var (
+		dns  *net.DNSError
+		ua   x509.UnknownAuthorityError
+		ci   x509.CertificateInvalidError
+		he   x509.HostnameError
+		cve  *tls.CertificateVerificationError
+		ne   net.Error
+		ue   *url.Error
+		perm = errors.As(err, &ua) || errors.As(err, &ci) || errors.As(err, &he) || errors.As(err, &cve) ||
+			(errors.As(err, &dns) && dns.IsNotFound) ||
+			// net/http gives this error no type, so match its text.
+			(errors.As(err, &ue) && strings.Contains(ue.Err.Error(), "unsupported protocol scheme"))
+	)
+	if perm {
+		return false
+	}
+	// A *url.Error is a failed request; the rest are a body cut short or
+	// stalled while decoding. JSON content errors match none of these.
+	return ue != nil || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne)
 }
 
 // transientRetry counts consecutive transient fetch errors for one loop.
