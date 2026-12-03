@@ -441,17 +441,5 @@ func printGLJobTrace(ctx context.Context, out io.Writer, host, projectPath, toke
 		return err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return err
-	}
-	lines := strings.Split(strings.TrimRight(string(body), "\n"), "\n")
-	if tail > 0 && len(lines) > tail {
-		lines = lines[len(lines)-tail:]
-		fmt.Fprintf(out, "  %s... (last %d lines)%s\n", colDim, tail, colReset)
-	}
-	for _, l := range lines {
-		fmt.Fprintf(out, "  %s\n", sanitizeLog(l))
-	}
-	return nil
+	return printLogTail(out, resp.Body, tail, sanitizeLog)
 }
