@@ -203,6 +203,9 @@ func glPlainStatus(p Pipeline) string {
 }
 
 func writePipelines(out io.Writer, pipes []Pipeline, asJSON bool) error {
+	if !ShowHistory {
+		pipes = latestPipelines(pipes)
+	}
 	if asJSON {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
@@ -293,6 +296,7 @@ func WaitPipelines(out io.Writer, host, projectPath, token, branch string, inter
 				if err := writePipelines(out, pipes, asJSON); err != nil {
 					return false, err
 				}
+				fmt.Fprintln(summaryWriter(out, asJSON), "RESULT: NONE")
 				return nothingWatched("pipelines", allowEmpty)
 			}
 		}
@@ -304,24 +308,50 @@ func WaitPipelines(out io.Writer, host, projectPath, token, branch string, inter
 		}
 	}
 
-	failed := 0
-	for _, p := range pipes {
+	// Judge only the newest pipeline per ref and source: an older one
+	// superseded by a re-push (often auto-cancelled) is not a failure.
+	judged := 0
+	var failedIDs []string
+	for _, p := range latestPipelines(pipes) {
 		if !watched[p.ID] {
 			continue
 		}
+		judged++
 		if p.Status == "failed" || p.Status == "canceled" {
-			failed++
+			failedIDs = append(failedIDs, fmt.Sprintf("#%d %s", p.ID, p.Ref))
 		}
 	}
 	if err := writePipelines(out, pipes, asJSON); err != nil {
-		return failed == 0, err
+		return len(failedIDs) == 0, err
 	}
-	if failed > 0 {
-		fmt.Fprintf(summaryWriter(out, asJSON), "\n%d watched pipeline(s) failed\n", failed)
+	sw := summaryWriter(out, asJSON)
+	if len(failedIDs) > 0 {
+		fmt.Fprintf(sw, "\n%d watched pipeline(s) failed\n", len(failedIDs))
+		fmt.Fprintf(sw, "RESULT: FAIL %d/%d: %s\n", len(failedIDs), judged, strings.Join(failedIDs, ", "))
 		return false, nil
 	}
-	fmt.Fprintf(summaryWriter(out, asJSON), "\nall %d watched pipeline(s) passed\n", len(watched))
+	fmt.Fprintf(sw, "\nall %d watched pipeline(s) passed\n", judged)
+	fmt.Fprintf(sw, "RESULT: PASS %d/%d\n", judged, judged)
 	return true, nil
+}
+
+// latestPipelines keeps the newest pipeline (highest ID) for each ref and
+// source, in the order given.
+func latestPipelines(pipes []Pipeline) []Pipeline {
+	best := map[string]int64{}
+	for _, p := range pipes {
+		k := p.Ref + "\x00" + p.Source
+		if p.ID > best[k] {
+			best[k] = p.ID
+		}
+	}
+	out := make([]Pipeline, 0, len(best))
+	for _, p := range pipes {
+		if best[p.Ref+"\x00"+p.Source] == p.ID {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // WatchPipelines polls GitLab pipelines and renders them until interrupted or
