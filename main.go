@@ -34,6 +34,7 @@ func main() {
 		failF         = flag.Bool("f", false, "Shorthand for -fail")
 		failTail      = flag.Int("tail", 60, "Number of log lines to show per failed job with -fail")
 		branch        = flag.String("branch", "", "Filter -watch/-once/-wait/-fail to runs on this branch")
+		current       = flag.Bool("current", false, "With -wait, when no run starts within the grace window, judge the newest finished run of each workflow instead of exiting 2 (\"is it green now?\")")
 		history       = flag.Bool("history", false, "With -once/-wait, list every recent run instead of only the newest run of each workflow")
 	)
 	flag.Usage = func() {
@@ -62,6 +63,7 @@ func main() {
 	}
 
 	gitfab.ShowHistory = *history
+	gitfab.JudgeCurrent = *current
 	ciMode := *watch || *watchW || *once || *once1 || *asJSON || *wait || *fail || *failF
 
 	// Named targets: no need to be inside the repository.

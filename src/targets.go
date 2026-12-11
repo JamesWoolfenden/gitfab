@@ -168,43 +168,50 @@ var ghAuthToken = func() string {
 // GitHubTokens picks a token per repository: GITHUB_TOKEN when it can read
 // the repository, otherwise gh's own login (`gh auth token`) when that can.
 // An environment token often lacks access to an organisation's repositories
-// (fine-grained or SSO-unauthorised), which used to surface as a 404.
+// (fine-grained or SSO-unauthorised), which used to surface as a 404. Each
+// repository is checked once, even when several targets share it.
 type GitHubTokens struct {
 	Env string
 
 	once sync.Once
 	gh   string
 	mu   sync.Mutex
-	memo map[string]string
+	memo map[string]*repoToken
+}
+
+type repoToken struct {
+	once sync.Once
+	tok  string
 }
 
 // For returns the token to use for owner/repo, noting a fallback on stderr.
 func (g *GitHubTokens) For(ctx context.Context, owner, repo string) string {
 	key := owner + "/" + repo
 	g.mu.Lock()
-	if tok, ok := g.memo[key]; ok {
-		g.mu.Unlock()
-		return tok
+	if g.memo == nil {
+		g.memo = map[string]*repoToken{}
+	}
+	rt, ok := g.memo[key]
+	if !ok {
+		rt = &repoToken{}
+		g.memo[key] = rt
 	}
 	g.mu.Unlock()
 
-	tok := g.Env
-	if g.Env == "" || !canReadRepo(ctx, owner, repo, g.Env) {
+	rt.once.Do(func() {
+		rt.tok = g.Env
+		if g.Env != "" && canReadRepo(ctx, owner, repo, g.Env) {
+			return
+		}
 		g.once.Do(func() { g.gh = ghAuthToken() })
 		if g.gh != "" && g.gh != g.Env && canReadRepo(ctx, owner, repo, g.gh) {
 			if g.Env != "" {
 				fmt.Fprintf(stderr, "gitfab: GITHUB_TOKEN cannot read %s; using gh auth token\n", key)
 			}
-			tok = g.gh
+			rt.tok = g.gh
 		}
-	}
-	g.mu.Lock()
-	if g.memo == nil {
-		g.memo = map[string]string{}
-	}
-	g.memo[key] = tok
-	g.mu.Unlock()
-	return tok
+	})
+	return rt.tok
 }
 
 func canReadRepo(ctx context.Context, owner, repo, token string) bool {

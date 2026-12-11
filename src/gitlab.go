@@ -296,6 +296,9 @@ func WaitPipelines(out io.Writer, host, projectPath, token, branch string, inter
 				if err := writePipelines(out, pipes, asJSON); err != nil {
 					return false, err
 				}
+				if JudgeCurrent {
+					return judgeCurrentPipelines(out, pipes, asJSON)
+				}
 				fmt.Fprintln(summaryWriter(out, asJSON), "RESULT: NONE")
 				return nothingWatched("pipelines", allowEmpty)
 			}
@@ -332,6 +335,29 @@ func WaitPipelines(out io.Writer, host, projectPath, token, branch string, inter
 	}
 	fmt.Fprintf(sw, "\nall %d watched pipeline(s) passed\n", judged)
 	fmt.Fprintf(sw, "RESULT: PASS %d/%d\n", judged, judged)
+	return true, nil
+}
+
+// judgeCurrentPipelines reports the newest pipeline of each ref and source as
+// it stands (see JudgeCurrent).
+func judgeCurrentPipelines(out io.Writer, pipes []Pipeline, asJSON bool) (bool, error) {
+	sw := summaryWriter(out, asJSON)
+	latest := latestPipelines(pipes)
+	if len(latest) == 0 {
+		fmt.Fprintln(sw, "RESULT: NONE")
+		return false, ErrNothingWatched
+	}
+	var failed []string
+	for _, p := range latest {
+		if p.Status == "failed" || p.Status == "canceled" {
+			failed = append(failed, fmt.Sprintf("#%d %s", p.ID, p.Ref))
+		}
+	}
+	if len(failed) > 0 {
+		fmt.Fprintf(sw, "RESULT: FAIL %d/%d: %s (current)\n", len(failed), len(latest), strings.Join(failed, ", "))
+		return false, nil
+	}
+	fmt.Fprintf(sw, "RESULT: PASS %d/%d (current)\n", len(latest), len(latest))
 	return true, nil
 }
 

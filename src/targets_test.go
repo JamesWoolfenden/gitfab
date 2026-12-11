@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -252,4 +253,92 @@ func TestExplainFailureJobThatNeverRan(t *testing.T) {
 	if !strings.Contains(out.String(), "cancelled after waiting 15m; no runner picked it up") {
 		t.Errorf("out:\n%s", out.String())
 	}
+}
+
+// -current: nothing starts, so the newest finished run of each workflow
+// decides (an older failure of the same workflow does not).
+func TestWaitRunsJudgeCurrent(t *testing.T) {
+	hourAgo := time.Now().Add(-time.Hour)
+	cases := []struct {
+		name string
+		runs []WorkflowRun
+		ok   bool
+		err  error
+		last string
+	}{
+		{"green", []WorkflowRun{
+			{ID: 2, Name: "CI", Status: "completed", Conclusion: "success", CreatedAt: hourAgo},
+			{ID: 1, Name: "CI", Status: "completed", Conclusion: "failure", CreatedAt: hourAgo.Add(-time.Minute)},
+		}, true, nil, "RESULT: PASS 1/1 (current)\n"},
+		{"red", []WorkflowRun{
+			{ID: 3, Name: "lint", Status: "completed", Conclusion: "failure", CreatedAt: hourAgo},
+			{ID: 2, Name: "test", Status: "completed", Conclusion: "success", CreatedAt: hourAgo},
+		}, false, nil, "RESULT: FAIL 1/2: lint (current)\n"},
+		{"no runs", nil, false, ErrNothingWatched, "RESULT: NONE\n"},
+	}
+	JudgeCurrent = true
+	defer func() { JudgeCurrent = false }()
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ghSeqServer(t, c.runs)
+			var out, errOut bytes.Buffer
+			defer swapStderr(&errOut)()
+			ok, err := WaitRuns(&out, "o", "r", "", "", tick, false, false)
+			if ok != c.ok || err != c.err || !strings.HasSuffix(out.String(), c.last) {
+				t.Errorf("ok=%v err=%v want ok=%v err=%v; out:\n%s", ok, err, c.ok, c.err, out.String())
+			}
+		})
+	}
+}
+
+// Several targets in one repository check its token once and report the
+// fallback once.
+func TestGitHubTokensConcurrentSameRepo(t *testing.T) {
+	var probes int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&probes, 1)
+		if r.Header.Get("Authorization") == "Bearer gh-login" {
+			writeJSON(w, map[string]any{})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	oldB, oldC, oldGh := ghAPIBase, ghClient, ghAuthToken
+	ghAPIBase, ghClient = srv.URL, srv.Client()
+	ghAuthToken = func() string { return "gh-login" }
+	defer func() { ghAPIBase, ghClient, ghAuthToken = oldB, oldC, oldGh }()
+
+	var errOut syncBuffer
+	defer swapStderr(&errOut)()
+	g := &GitHubTokens{Env: "env-token"}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); _ = g.For(context.Background(), "org", "private") }()
+	}
+	wg.Wait()
+	if n := strings.Count(errOut.String(), "using gh auth token"); n != 1 {
+		t.Errorf("fallback reported %d times, want 1", n)
+	}
+	if n := atomic.LoadInt32(&probes); n != 2 { // env token once, gh login once
+		t.Errorf("probes = %d, want 2", n)
+	}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }

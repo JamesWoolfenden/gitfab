@@ -264,6 +264,9 @@ func WaitRuns(out io.Writer, owner, repo, token, branch string, interval time.Du
 				if err := writeRuns(out, runs, asJSON); err != nil {
 					return false, err
 				}
+				if JudgeCurrent {
+					return judgeCurrentRuns(out, runs, asJSON)
+				}
 				fmt.Fprintln(summaryWriter(out, asJSON), "RESULT: NONE")
 				return nothingWatched("runs", allowEmpty)
 			}
@@ -301,6 +304,36 @@ func WaitRuns(out io.Writer, owner, repo, token, branch string, interval time.Du
 	}
 	fmt.Fprintf(sw, "\nall %d watched run(s) passed\n", judged)
 	fmt.Fprintf(sw, "RESULT: PASS %d/%d\n", judged, judged)
+	return true, nil
+}
+
+// JudgeCurrent (-current) makes -wait judge the newest finished run of each
+// workflow when no run starts within the grace window, instead of reporting
+// that nothing was watched. Use it to ask "is this branch green now?"; leave
+// it off for a gate straight after a push, where an earlier run must not
+// count.
+var JudgeCurrent bool
+
+// judgeCurrentRuns reports the newest run of each workflow as it stands.
+func judgeCurrentRuns(out io.Writer, runs []WorkflowRun, asJSON bool) (bool, error) {
+	sw := summaryWriter(out, asJSON)
+	latest := latestRuns(runs)
+	if len(latest) == 0 {
+		fmt.Fprintln(sw, "RESULT: NONE")
+		return false, ErrNothingWatched
+	}
+	var failed []string
+	for _, r := range latest {
+		switch r.Conclusion {
+		case "failure", "timed_out", "cancelled", "startup_failure":
+			failed = append(failed, r.Name)
+		}
+	}
+	if len(failed) > 0 {
+		fmt.Fprintf(sw, "RESULT: FAIL %d/%d: %s (current)\n", len(failed), len(latest), strings.Join(failed, ", "))
+		return false, nil
+	}
+	fmt.Fprintf(sw, "RESULT: PASS %d/%d (current)\n", len(latest), len(latest))
 	return true, nil
 }
 
