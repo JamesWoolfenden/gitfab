@@ -146,7 +146,11 @@ func TestFetchPipelinesBranchFilterIsQueryEscaped(t *testing.T) {
 	var q map[string][]string
 	var raw string
 	host := newGitLab(t, func(w http.ResponseWriter, r *http.Request) {
-		q, raw = r.URL.Query(), r.URL.RawQuery
+		// fetchPipelines also queries merge_requests for the branch; only
+		// record the pipelines request, which is the one carrying ?ref=.
+		if strings.HasSuffix(r.URL.Path, "/pipelines") {
+			q, raw = r.URL.Query(), r.URL.RawQuery
+		}
 		writeJSON(w, []Pipeline{})
 	})
 	if _, err := fetchPipelines(t.Context(), host, "g/p", "", "feat/x y&z=1"); err != nil {

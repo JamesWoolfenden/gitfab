@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	gitfab "gitfab/src"
@@ -11,8 +12,6 @@ import (
 	"runtime"
 	"strings"
 	"time"
-
-	"github.com/go-git/go-git/v5"
 )
 
 func main() {
@@ -65,28 +64,12 @@ func main() {
 		log.Fatalf("Failed to find git repository: %v", err)
 	}
 
-	repo, err := git.PlainOpen(repoPath)
+	// Use git CLI to read remote URL - avoids go-git's strict config parsing
+	// which fails on VS Code's PR extension entries like "merge = refs/pull/NNN/head"
+	remoteURL, err := getRemoteURL(repoPath, *remoteName)
 	if err != nil {
-		log.Fatalf("Failed to open git repository: %v", err)
+		log.Fatalf("Failed to get remote URL: %v", err)
 	}
-
-	// Read the Git configuration
-	config, err := repo.Config()
-	if err != nil {
-		log.Fatalf("Failed to read git config: %v", err)
-	}
-
-	// Get the specified remote
-	remote, ok := config.Remotes[*remoteName]
-	if !ok {
-		log.Fatalf("Remote '%s' not found", *remoteName)
-	}
-
-	if len(remote.URLs) == 0 {
-		log.Fatalf("Remote '%s' has no URLs configured", *remoteName)
-	}
-
-	remoteURL := remote.URLs[0]
 
 	if *watch || *watchW || *once || *once1 || *asJSON || *wait || *fail || *failF {
 		switch gitfab.DetectPlatform(remoteURL) {
@@ -165,6 +148,22 @@ func main() {
 	}
 
 	openBrowser(remoteURL, page)
+}
+
+// getRemoteURL uses git CLI to get the remote URL, avoiding go-git's strict
+// config parsing which fails on VS Code GitHub PR extension entries.
+func getRemoteURL(repoPath, remoteName string) (string, error) {
+	cmd := exec.Command("git", "-C", repoPath, "config", "--get", fmt.Sprintf("remote.%s.url", remoteName))
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("remote '%s' not found", remoteName)
+	}
+	url := strings.TrimSpace(out.String())
+	if url == "" {
+		return "", fmt.Errorf("remote '%s' has no URL configured", remoteName)
+	}
+	return url, nil
 }
 
 func openBrowser(origin string, page gitfab.PageType) {
