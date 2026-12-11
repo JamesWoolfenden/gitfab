@@ -264,6 +264,10 @@ func WaitRuns(out io.Writer, owner, repo, token, branch string, interval time.Du
 				if err := writeRuns(out, runs, asJSON); err != nil {
 					return false, err
 				}
+				if JudgeCurrent {
+					return judgeCurrentRuns(out, runs, asJSON)
+				}
+				fmt.Fprintln(summaryWriter(out, asJSON), "RESULT: NONE")
 				return nothingWatched("runs", allowEmpty)
 			}
 		}
@@ -275,25 +279,87 @@ func WaitRuns(out io.Writer, owner, repo, token, branch string, interval time.Du
 		}
 	}
 
-	failed := 0
-	for _, r := range runs {
+	// Judge only the newest run of each workflow: an older run superseded by
+	// a re-push (often cancelled by a concurrency group) is not a failure.
+	judged := 0
+	var failedNames []string
+	for _, r := range latestRuns(runs) {
 		if !watched[r.ID] {
 			continue
 		}
+		judged++
 		switch r.Conclusion {
 		case "failure", "timed_out", "cancelled", "startup_failure":
-			failed++
+			failedNames = append(failedNames, r.Name)
 		}
 	}
 	if err := writeRuns(out, runs, asJSON); err != nil {
-		return failed == 0, err
+		return len(failedNames) == 0, err
 	}
-	if failed > 0 {
-		fmt.Fprintf(summaryWriter(out, asJSON), "\n%d watched run(s) failed\n", failed)
+	sw := summaryWriter(out, asJSON)
+	if len(failedNames) > 0 {
+		fmt.Fprintf(sw, "\n%d watched run(s) failed\n", len(failedNames))
+		fmt.Fprintf(sw, "RESULT: FAIL %d/%d: %s\n", len(failedNames), judged, strings.Join(failedNames, ", "))
 		return false, nil
 	}
-	fmt.Fprintf(summaryWriter(out, asJSON), "\nall %d watched run(s) passed\n", len(watched))
+	fmt.Fprintf(sw, "\nall %d watched run(s) passed\n", judged)
+	fmt.Fprintf(sw, "RESULT: PASS %d/%d\n", judged, judged)
 	return true, nil
+}
+
+// JudgeCurrent (-current) makes -wait judge the newest finished run of each
+// workflow when no run starts within the grace window, instead of reporting
+// that nothing was watched. Use it to ask "is this branch green now?"; leave
+// it off for a gate straight after a push, where an earlier run must not
+// count.
+var JudgeCurrent bool
+
+// judgeCurrentRuns reports the newest run of each workflow as it stands.
+func judgeCurrentRuns(out io.Writer, runs []WorkflowRun, asJSON bool) (bool, error) {
+	sw := summaryWriter(out, asJSON)
+	latest := latestRuns(runs)
+	if len(latest) == 0 {
+		fmt.Fprintln(sw, "RESULT: NONE")
+		return false, ErrNothingWatched
+	}
+	var failed []string
+	for _, r := range latest {
+		switch r.Conclusion {
+		case "failure", "timed_out", "cancelled", "startup_failure":
+			failed = append(failed, r.Name)
+		}
+	}
+	if len(failed) > 0 {
+		fmt.Fprintf(sw, "RESULT: FAIL %d/%d: %s (current)\n", len(failed), len(latest), strings.Join(failed, ", "))
+		return false, nil
+	}
+	fmt.Fprintf(sw, "RESULT: PASS %d/%d (current)\n", len(latest), len(latest))
+	return true, nil
+}
+
+// ShowHistory makes -once/-wait tables list every recent run instead of only
+// the newest run of each workflow.
+var ShowHistory bool
+
+// latestRuns keeps the newest run (by creation time, then ID) of each
+// workflow and event, in the order given, so superseded runs neither clutter
+// the table nor decide the result.
+func latestRuns(runs []WorkflowRun) []WorkflowRun {
+	best := map[string]WorkflowRun{}
+	for _, r := range runs {
+		k := r.Name + "\x00" + r.Event
+		b, ok := best[k]
+		if !ok || r.CreatedAt.After(b.CreatedAt) || (r.CreatedAt.Equal(b.CreatedAt) && r.ID > b.ID) {
+			best[k] = r
+		}
+	}
+	out := make([]WorkflowRun, 0, len(best))
+	for _, r := range runs {
+		if best[r.Name+"\x00"+r.Event].ID == r.ID {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // ErrNothingWatched is returned by WaitRuns/WaitPipelines when no run or
@@ -303,8 +369,9 @@ var ErrNothingWatched = errors.New("no CI runs were watched")
 // Exit codes for -wait.
 const (
 	ExitOK             = 0 // every watched run passed
-	ExitFailed         = 1 // a watched run failed (or the wait itself errored)
+	ExitFailed         = 1 // a watched run failed
 	ExitNothingWatched = 2 // nothing appeared within the grace window
+	ExitError          = 3 // gitfab itself failed (auth, API, bad target)
 )
 
 // stderr receives the nothing-watched notice; a variable so tests can capture it.
@@ -337,7 +404,7 @@ func WaitExitCode(allPassed bool, err error) (int, error) {
 	case errors.Is(err, ErrNothingWatched):
 		return ExitNothingWatched, nil
 	case err != nil:
-		return ExitFailed, err
+		return ExitError, err
 	case !allPassed:
 		return ExitFailed, nil
 	}
@@ -352,6 +419,9 @@ func createdSince(created, start time.Time) bool {
 }
 
 func writeRuns(out io.Writer, runs []WorkflowRun, asJSON bool) error {
+	if !ShowHistory {
+		runs = latestRuns(runs)
+	}
 	if asJSON {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
@@ -518,11 +588,20 @@ type jobStep struct {
 }
 
 type job struct {
-	ID         int64     `json:"id"`
-	Name       string    `json:"name"`
-	Conclusion string    `json:"conclusion"`
-	HTMLURL    string    `json:"html_url"`
-	Steps      []jobStep `json:"steps"`
+	ID          int64     `json:"id"`
+	Name        string    `json:"name"`
+	Conclusion  string    `json:"conclusion"`
+	HTMLURL     string    `json:"html_url"`
+	RunnerName  string    `json:"runner_name"`
+	StartedAt   time.Time `json:"started_at"`
+	CompletedAt time.Time `json:"completed_at"`
+	Steps       []jobStep `json:"steps"`
+}
+
+// neverRan reports a job that ended without a runner ever picking it up
+// (typically cancelled after waiting for a runner): it has no log to show.
+func (j job) neverRan() bool {
+	return j.Conclusion == "cancelled" && j.RunnerName == "" && len(j.Steps) == 0
 }
 
 type jobsResponse struct {
@@ -554,7 +633,7 @@ func ExplainFailure(out io.Writer, owner, repo, token, branch string, tail int) 
 	fmt.Fprintf(out, "%s✗ %s%s  %s  (%s, %s ago)\n", colRed, failed.Name, colReset, failed.HeadBranch, failed.Conclusion, humanAge(time.Since(failed.CreatedAt)))
 	fmt.Fprintf(out, "  %s%s%s\n\n", colDim, failed.HTMLURL, colReset)
 
-	endpoint := fmt.Sprintf("https://api.github.com/repos/%s/%s/actions/runs/%d/jobs?per_page=50", url.PathEscape(owner), url.PathEscape(repo), failed.ID)
+	endpoint := fmt.Sprintf(ghAPIBase+"/repos/%s/%s/actions/runs/%d/jobs?per_page=50", url.PathEscape(owner), url.PathEscape(repo), failed.ID)
 	resp, err := ghGet(ctx, endpoint, token)
 	if err != nil {
 		return err
@@ -578,6 +657,14 @@ func ExplainFailure(out io.Writer, owner, repo, token, branch string, tail int) 
 				fmt.Fprintf(out, "%sStep:%s %s (%s)\n", colYellow, colReset, s.Name, s.Conclusion)
 			}
 		}
+		if j.neverRan() {
+			waited := ""
+			if !j.StartedAt.IsZero() && j.CompletedAt.After(j.StartedAt) {
+				waited = " after waiting " + humanAge(j.CompletedAt.Sub(j.StartedAt))
+			}
+			fmt.Fprintf(out, "  %s(%s%s; no runner picked it up, so there is no log. Usually a runner shortage, not a code failure: re-run it)%s\n\n", colDim, j.Conclusion, waited, colReset)
+			continue
+		}
 		if err := printJobLogTail(ctx, out, owner, repo, token, j.ID, tail); err != nil {
 			fmt.Fprintf(out, "  %scould not fetch log: %v%s\n", colDim, err, colReset)
 		}
@@ -590,13 +677,20 @@ func ExplainFailure(out io.Writer, owner, repo, token, branch string, tail int) 
 }
 
 func printJobLogTail(ctx context.Context, out io.Writer, owner, repo, token string, jobID int64, tail int) error {
-	endpoint := fmt.Sprintf("https://api.github.com/repos/%s/%s/actions/jobs/%d/logs", url.PathEscape(owner), url.PathEscape(repo), jobID)
+	endpoint := fmt.Sprintf(ghAPIBase+"/repos/%s/%s/actions/jobs/%d/logs", url.PathEscape(owner), url.PathEscape(repo), jobID)
 	resp, err := ghGet(ctx, endpoint, token)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	return printLogTail(out, resp.Body, tail, func(l string) string { return sanitizeLog(stripLogTimestamp(l)) })
+	// Stop at the runner's post-job cleanup: it follows the failure and would
+	// otherwise fill the tail with git config housekeeping.
+	return printLogTailUntil(out, resp.Body, tail, func(l string) string { return sanitizeLog(stripLogTimestamp(l)) }, isPostJobCleanup)
+}
+
+// isPostJobCleanup matches the runner line that starts post-job cleanup.
+func isPostJobCleanup(l string) bool {
+	return strings.HasPrefix(strings.TrimSpace(stripLogTimestamp(l)), "Post job cleanup.")
 }
 
 func stripLogTimestamp(l string) string {

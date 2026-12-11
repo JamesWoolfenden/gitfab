@@ -237,8 +237,8 @@ func TestLoopsGiveUpAfterThreeConsecutiveTransientErrors(t *testing.T) {
 		if got := retryLines(errOut.String()); got != 2 {
 			t.Errorf("retry lines = %d, want 2: %q", got, errOut.String())
 		}
-		if code, ferr := WaitExitCode(ok, err); code != ExitFailed || ferr == nil {
-			t.Errorf("WaitExitCode = %d, %v; want 1 and the error", code, ferr)
+		if code, ferr := WaitExitCode(ok, err); code != ExitError || ferr == nil {
+			t.Errorf("WaitExitCode = %d, %v; want 3 and the error", code, ferr)
 		}
 	})
 }
