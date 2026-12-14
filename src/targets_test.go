@@ -342,3 +342,38 @@ func (s *syncBuffer) String() string {
 	defer s.mu.Unlock()
 	return s.b.String()
 }
+
+// -fail skips a cancelled run that a newer run of the same workflow replaced,
+// and explains the real failure behind it.
+func TestExplainFailureSkipsSupersededCancelledRun(t *testing.T) {
+	now := time.Now()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/actions/runs"):
+			writeJSON(w, workflowRunsResponse{WorkflowRuns: []WorkflowRun{
+				{ID: 3, Name: "CI", Event: "push", Status: "in_progress", CreatedAt: now},
+				{ID: 2, Name: "CI", Event: "push", Status: "completed", Conclusion: "cancelled", CreatedAt: now.Add(-time.Minute)},
+				{ID: 1, Name: "Refresh", Event: "schedule", Status: "completed", Conclusion: "failure", CreatedAt: now.Add(-time.Hour)},
+			}})
+		case strings.HasSuffix(r.URL.Path, "/runs/1/jobs"):
+			writeJSON(w, jobsResponse{Jobs: []job{{ID: 5, Name: "refresh", Conclusion: "failure", RunnerName: "r1", Steps: []jobStep{{Name: "Open PR", Conclusion: "failure"}}}}})
+		case strings.HasSuffix(r.URL.Path, "/jobs/5/logs"):
+			_, _ = w.Write([]byte("GitHub Actions is not permitted to create pull requests\n"))
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	oldB, oldC := ghAPIBase, ghClient
+	ghAPIBase, ghClient = srv.URL, srv.Client()
+	defer func() { ghAPIBase, ghClient = oldB, oldC }()
+
+	var out bytes.Buffer
+	if err := ExplainFailure(&out, "o", "r", "", "", 20); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Refresh") || !strings.Contains(out.String(), "not permitted") {
+		t.Errorf("want the Refresh failure, not the superseded CI run:\n%s", out.String())
+	}
+}

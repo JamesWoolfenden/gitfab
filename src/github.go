@@ -618,9 +618,18 @@ func ExplainFailure(out io.Writer, owner, repo, token, branch string, tail int) 
 	if err != nil {
 		return err
 	}
+	// A cancelled run that a newer run of the same workflow replaced (a
+	// concurrency group's cancel-in-progress) is not a failure to explain.
+	newest := map[string]bool{}
+	for _, r := range latestRuns(runs) {
+		newest[r.Name+"\x00"+r.Event+"\x00"+fmt.Sprint(r.ID)] = true
+	}
 	var failed *WorkflowRun
 	for i, r := range runs {
 		if r.Status == "completed" && r.Conclusion != "success" && r.Conclusion != "skipped" && r.Conclusion != "" {
+			if r.Conclusion == "cancelled" && !newest[r.Name+"\x00"+r.Event+"\x00"+fmt.Sprint(r.ID)] {
+				continue
+			}
 			failed = &runs[i]
 			break
 		}
@@ -658,11 +667,15 @@ func ExplainFailure(out io.Writer, owner, repo, token, branch string, tail int) 
 			}
 		}
 		if j.neverRan() {
-			waited := ""
+			var wait time.Duration
 			if !j.StartedAt.IsZero() && j.CompletedAt.After(j.StartedAt) {
-				waited = " after waiting " + humanAge(j.CompletedAt.Sub(j.StartedAt))
+				wait = j.CompletedAt.Sub(j.StartedAt)
 			}
-			fmt.Fprintf(out, "  %s(%s%s; no runner picked it up, so there is no log. Usually a runner shortage, not a code failure: re-run it)%s\n\n", colDim, j.Conclusion, waited, colReset)
+			if wait >= time.Minute {
+				fmt.Fprintf(out, "  %s(%s after waiting %s; no runner picked it up, so there is no log. Usually a runner shortage, not a code failure: re-run it)%s\n\n", colDim, j.Conclusion, humanAge(wait), colReset)
+			} else {
+				fmt.Fprintf(out, "  %s(%s before it started, so there is no log)%s\n\n", colDim, j.Conclusion, colReset)
+			}
 			continue
 		}
 		if err := printJobLogTail(ctx, out, owner, repo, token, j.ID, tail); err != nil {
