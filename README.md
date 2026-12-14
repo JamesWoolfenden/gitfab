@@ -10,6 +10,7 @@ Opens a git repository in your default browser. Similar to `hub browse` but work
 - 🎯 **Remote Selection** - Choose which remote to open (defaults to `origin`)
 - 🚀 **Pipeline Support** - Use `--target` flag to open Actions/Pipelines page (auto-detects platform)
 - 👀 **Watch CI Builds** - Use `--watch` to follow GitHub Actions runs live in your terminal
+- 🤖 **Agent & Script Friendly** - Non-interactive `--once`/`--wait`/`--fail` modes, `--json` output and stable exit codes
 - ⚡ **Fast & Lightweight** - Single binary with no dependencies
 
 ## Installation
@@ -159,6 +160,22 @@ gitfab -f --branch main --tail 200  # scope to a branch, more context
 ```
 
 `--fail` finds the most recent non‑success run, lists each failed job and step, and prints the tail of the job log so you can see the error without leaving the terminal.
+
+## Using with Agents and CI
+
+gitfab works well as a tool for AI coding agents and scripts, not just for humans at a terminal. The CI commands are non-interactive, never prompt, and keep output predictable:
+
+- **stdout is data, stderr is diagnostics.** With `--json`, stdout is always valid JSON; notices and summaries go to stderr.
+- **No ANSI escapes** in `--once` or `--json` output (`--fail` output is coloured for terminals).
+- **Stable exit codes** for `--wait`: `0` all watched runs passed, `1` a run failed (or API errors persisted), `2` no run was watched.
+
+| Goal | Command |
+| --- | --- |
+| Block until CI finishes and gate on the result | `gitfab --wait --json --branch "$(git rev-parse --abbrev-ref HEAD)"` |
+| Snapshot current status | `gitfab --once --json` |
+| Get the failing job, step and log tail | `gitfab --fail --tail 100` |
+
+A typical agent loop: `git push`, then `gitfab --wait`, and if the exit code is `1`, `gitfab --fail` to read why it failed. Set `GITHUB_TOKEN` so the agent isn't limited by the unauthenticated API rate limit. Use `--allow-empty` if a push may legitimately trigger no workflow.
 
 ## How It Works
 
