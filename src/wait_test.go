@@ -140,8 +140,8 @@ func TestWaitExitCode(t *testing.T) {
 		{"failed", false, nil, 1, false},
 		{"nothing watched", false, ErrNothingWatched, 2, false},
 		{"wrapped nothing watched", false, errors.Join(ErrNothingWatched), 2, false},
-		{"fetch error", false, boom, 1, true},
-		{"error with ok true", true, boom, 1, true},
+		{"fetch error", false, boom, 3, true},
+		{"error with ok true", true, boom, 3, true},
 	}
 	for _, c := range cases {
 		code, err := WaitExitCode(c.ok, c.err)
