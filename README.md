@@ -56,12 +56,31 @@ gitfab [flags]
 - `--target` or `-t` - Open pipeline/actions page (auto-detects based on platform)
 - `--watch` or `-w` - Watch running CI builds in the console (GitHub only)
 - `--once` or `-1` - Print CI build status once as a plain table and exit (GitHub only)
-- `--wait` - Block until active CI runs finish, print result; exit 0 if all passed, 1 if a run failed, 2 if no run was watched (GitHub only)
+- `--wait` - Block until active CI runs finish, print result; exit 0 if all passed, 1 if a run failed, 2 if no run was watched, 3 if gitfab itself failed
 - `--allow-empty` - With `--wait`, exit 0 instead of 2 when no run appeared within the grace window (a notice is still printed to stderr)
 - `--json` - Emit CI build status as JSON instead of a table (with `--once` or `--wait`); with `--wait` the summary lines go to stderr so stdout stays valid JSON
 - `--fail` or `-f` - Show the failing job, step and log tail of the most recent failed run (GitHub only)
 - `--tail <n>` - Number of log lines to show per failed job with `--fail` (default 60)
 - `--branch <name>` - Filter `--watch`/`--once`/`--wait`/`--fail` to runs on a single branch
+- `--history` - With `--once`/`--wait`, list every recent run instead of only the newest run of each workflow
+
+#### Targets
+
+`--once`, `--wait` and `--fail` take any number of targets, so you don't need to be inside the repository and one call can cover several PRs across repositories:
+
+| Target | Meaning |
+|---|---|
+| `owner/repo` | GitHub repository (`github.com/` prefix optional) |
+| `owner/repo#123` | GitHub pull request 123 (its head branch) |
+| `owner/repo@branch` | GitHub repository, one branch |
+| `host/group/project!12` | GitLab merge request 12 (host first, e.g. `gitlab.com`) |
+| `host/group/project@branch` | GitLab project, one branch |
+
+With no targets gitfab uses the current repository's remote, as before. `--wait` on several targets waits on them concurrently and prints each target's block (headed `== target`) as it finishes.
+
+#### Tokens
+
+GitHub calls use `GITHUB_TOKEN`. When it is unset, or cannot read a repository (a fine-grained or SSO-unauthorised token often gets a 404 on organisation repositories), gitfab uses the `gh` CLI's own login (`gh auth token`) instead and says so on stderr. GitLab uses `GITLAB_TOKEN`.
 
 ### Examples
 
@@ -146,17 +165,35 @@ gitfab --json | jq '.[0]'     # machine‑readable
 ```bash
 git push
 gitfab --wait --branch "$(git rev-parse --abbrev-ref HEAD)"
-echo "exit=$?"   # 0 all passed, 1 a run failed, 2 nothing was watched
+echo "exit=$?"   # 0 all passed, 1 a run failed, 2 nothing was watched, 3 gitfab error
+
+# several PRs at once, from anywhere
+gitfab --wait myorg/api#660 myorg/web#71
 ```
 
-`--wait` polls until every run that was active during the wait has completed, prints a final table (or JSON with `--json`), and exits 1 if any of them failed, timed out, or was cancelled. Transient API errors (network errors, HTTP 5xx or 429) are retried up to 3 times in a row before it gives up with exit 1. A run created after `--wait` started is judged even if it finishes between polls; runs that had already finished before it started are ignored. If no run appears within the grace window (about 30 seconds) it prints a notice to stderr and exits 2, so a CI gate cannot pass without a pipeline having run; pass `--allow-empty` to exit 0 in that case instead. Exit codes: 0 all watched runs passed, 1 a watched run failed, 2 nothing was watched. Handy in shell scripts or as a background task in your editor/agent.
+`--wait` polls until every run that was active during the wait has completed, prints a final table (or JSON with `--json`), and exits 1 if any of them failed, timed out, or was cancelled. Only the newest run of each workflow is judged: an older run superseded by a re-push (often cancelled by a `concurrency` group) does not fail the wait. Transient API errors (network errors, HTTP 5xx or 429) are retried up to 3 times in a row before it gives up with exit 3. A run created after `--wait` started is judged even if it finishes between polls; runs that had already finished before it started are ignored. If no run appears within the grace window (about 30 seconds) it prints a notice to stderr and exits 2, so a CI gate cannot pass without a pipeline having run; pass `--allow-empty` to exit 0 in that case instead. Exit codes: 0 all watched runs passed, 1 a watched run failed, 2 nothing was watched, 3 gitfab itself failed (auth, API, bad target). With several targets the exit code is the worst of them, in the order 3, 1, 2, 0.
+
+The last line of `--wait` output is always a `RESULT:` line, so a script or agent can read the outcome without parsing the table:
+
+```
+RESULT: PASS 3/3
+RESULT: FAIL 1/3: Pull request
+RESULT: NONE
+RESULT: ERROR <message>
+RESULT: FAIL 1/2 targets: myorg/web#71 (fail)    # overall line for several targets
+```
+
+With `--json` these lines go to stderr; with several targets stdout is one JSON array of `{target, branch, result, error, data}`, where `data` is that target's runs. Handy in shell scripts or as a background task in your editor/agent.
 
 **Explain a failure:**
 
 ```bash
 gitfab --fail                       # most recent failed run, last 60 log lines
 gitfab -f --branch main --tail 200  # scope to a branch, more context
+gitfab -f myorg/api#660             # a PR in another repository
 ```
+
+GitHub job logs are cut at the runner's `Post job cleanup.` line, so the tail ends at the failure rather than at git housekeeping.
 
 `--fail` finds the most recent non‑success run, lists each failed job and step, and prints the tail of the job log so you can see the error without leaving the terminal.
 

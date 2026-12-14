@@ -34,6 +34,16 @@ const (
 //
 // A read error is returned without printing anything.
 func printLogTail(out io.Writer, r io.Reader, tail int, clean func(string) string) error {
+	return printLogTailUntil(out, r, tail, clean, nil)
+}
+
+// printLogTailUntil is printLogTail that stops reading at the first raw line
+// for which stop returns true (that line and everything after it are left
+// out). A nil stop reads to the end.
+func printLogTailUntil(out io.Writer, r io.Reader, tail int, clean func(string) string, stop func(string) bool) error {
+	if stop != nil {
+		r = untilLine(r, stop)
+	}
 	if tail <= 0 {
 		body, err := io.ReadAll(io.LimitReader(r, maxLogBytes))
 		if err != nil {
@@ -122,4 +132,28 @@ func readCappedLine(br *bufio.Reader) (line string, ok bool, err error) {
 		return line + truncatedLineMarker, true, nil
 	}
 	return strings.TrimSuffix(line, "\r"), true, nil
+}
+
+// untilLine returns a reader that yields r's lines up to, not including, the
+// first line for which stop returns true.
+func untilLine(r io.Reader, stop func(string) bool) io.Reader {
+	pr, pw := io.Pipe()
+	go func() {
+		br := bufio.NewReaderSize(r, 64<<10)
+		for {
+			l, ok, err := readCappedLine(br)
+			if err != nil {
+				pw.CloseWithError(err)
+				return
+			}
+			if !ok || stop(l) {
+				pw.Close()
+				return
+			}
+			if _, err := io.WriteString(pw, l+"\n"); err != nil {
+				return
+			}
+		}
+	}()
+	return pr
 }
