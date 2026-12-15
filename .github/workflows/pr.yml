@@ -4,6 +4,7 @@ permissions:
   contents: read
 jobs:
   lint:
+    timeout-minutes: 15
     env:
       GOTOOLCHAIN: auto
     runs-on: ubuntu-latest
@@ -28,6 +29,7 @@ jobs:
           GOTOOLCHAIN: auto
         uses: JamesWoolfenden/auto-gofmt@658e0ca3f44450eb0229a26371b1432db51059a7 # v0.4.0
   test:
+    timeout-minutes: 20
     env:
       GOTOOLCHAIN: auto
     strategy:
@@ -58,6 +60,7 @@ jobs:
           GOTOOLCHAIN: auto
         run: make test
   docs:
+    timeout-minutes: 10
     env:
       GOTOOLCHAIN: auto
     runs-on: ubuntu-latest
